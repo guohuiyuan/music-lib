@@ -1015,11 +1015,42 @@ func applySodaDownloadInfo(song *model.Song, info *DownloadInfo) {
 	}
 }
 
+const sodaPreviewMaxBitrateKbps = 32
+
 func sodaDownloadInfoIsPreview(info *DownloadInfo, fullDurationSeconds int) bool {
-	if info == nil || info.Duration <= 0 || fullDurationSeconds <= 0 {
+	if info == nil {
 		return false
 	}
-	return info.Duration+5 < float64(fullDurationSeconds)
+	if info.Preview {
+		return true
+	}
+	if info.Duration > 0 && fullDurationSeconds > 0 &&
+		info.Duration+5 < float64(fullDurationSeconds) {
+		return true
+	}
+
+	quality := strings.ToLower(strings.TrimSpace(info.Quality))
+	if strings.Contains(quality, "preview") || strings.Contains(quality, "试听") {
+		return true
+	}
+
+	// 公开试听流有时会把 Duration 写成整首时长，或用 0 表示未知；
+	// 此时 0.5 MB / 201 秒 ≈ 19 kbps 这类码率异常只能从 Size/Duration 看出来。
+	if bitrate := normalizeSodaBitrate(info.Bitrate); bitrate > 0 &&
+		bitrate < sodaPreviewMaxBitrateKbps {
+		return true
+	}
+	duration := info.Duration
+	if duration <= 0 && fullDurationSeconds > 0 {
+		duration = float64(fullDurationSeconds)
+	}
+	if info.Size > 0 && duration > 0 {
+		effectiveBitrate := float64(info.Size) * 8 / 1000 / duration
+		if effectiveBitrate > 0 && effectiveBitrate < float64(sodaPreviewMaxBitrateKbps) {
+			return true
+		}
+	}
+	return false
 }
 
 func sodaAlbumLink(id string) string {

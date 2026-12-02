@@ -120,11 +120,56 @@ func TestSodaBuildSongFromTrackMarksVIP(t *testing.T) {
 }
 
 func TestSodaDownloadInfoIsPreview(t *testing.T) {
-	if !sodaDownloadInfoIsPreview(&DownloadInfo{Duration: 60}, 180) {
-		t.Fatal("60-second stream should be treated as preview for a 180-second track")
+	tests := []struct {
+		name string
+		info *DownloadInfo
+		full int
+		want bool
+	}{
+		{
+			name: "shorter duration",
+			info: &DownloadInfo{Duration: 60},
+			full: 180,
+			want: true,
+		},
+		{
+			name: "near full duration",
+			info: &DownloadInfo{Duration: 178},
+			full: 180,
+			want: false,
+		},
+		{
+			name: "low bitrate with full duration metadata",
+			info: &DownloadInfo{Duration: 201, Size: 497821, Bitrate: 19000, Quality: "low"},
+			full: 201,
+			want: true,
+		},
+		{
+			name: "low effective bitrate with unknown duration",
+			info: &DownloadInfo{Size: 497821},
+			full: 201,
+			want: true,
+		},
+		{
+			name: "full lossless stream",
+			info: &DownloadInfo{Duration: 181, Size: 19724432, Bitrate: 872656, Quality: "lossless"},
+			full: 181,
+			want: false,
+		},
+		{
+			name: "quality label says preview",
+			info: &DownloadInfo{Quality: "preview"},
+			full: 180,
+			want: true,
+		},
 	}
-	if sodaDownloadInfoIsPreview(&DownloadInfo{Duration: 178}, 180) {
-		t.Fatal("near full-duration stream should not be treated as preview")
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := sodaDownloadInfoIsPreview(test.info, test.full); got != test.want {
+				t.Fatalf("sodaDownloadInfoIsPreview(%+v, %d) = %v, want %v",
+					test.info, test.full, got, test.want)
+			}
+		})
 	}
 }
 
