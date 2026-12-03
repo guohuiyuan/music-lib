@@ -35,6 +35,23 @@ const (
 	qqWXAppID        = "wx48db31d50e334801"
 )
 
+var qqMusicLoginEndpoints = []string{
+	"https://u.y.qq.com/cgi-bin/musicu.fcg",
+	"https://szu.y.qq.com/cgi-bin/musicu.fcg",
+	"https://shu.y.qq.com/cgi-bin/musicu.fcg",
+}
+
+// CookieRefreshResult 表示 QQ 音乐登录 Cookie 刷新结果。
+type CookieRefreshResult struct {
+	Cookie             string            `json:"cookie"`
+	Cookies            map[string]string `json:"cookies,omitempty"`
+	MusickeyCreateTime int64             `json:"musickey_create_time,omitempty"`
+	KeyExpiresIn       int64             `json:"key_expires_in,omitempty"`
+	ExpiresAt          int64             `json:"expires_at,omitempty"`
+	LoginType          int               `json:"login_type,omitempty"`
+	Endpoint           string            `json:"endpoint,omitempty"`
+}
+
 func CreateQRLogin() (*model.QRLoginSession, error) { return defaultQQ.CreateQRLogin() }
 
 func CheckQRLogin(key string) (*model.QRLoginResult, error) { return defaultQQ.CheckQRLogin(key) }
@@ -42,6 +59,27 @@ func CheckQRLogin(key string) (*model.QRLoginResult, error) { return defaultQQ.C
 func CreateWXQRLogin() (*model.QRLoginSession, error) { return defaultQQ.CreateWXQRLogin() }
 
 func CheckWXQRLogin(key string) (*model.QRLoginResult, error) { return defaultQQ.CheckWXQRLogin(key) }
+
+// RefreshCookie 使用已保存 Cookie 中的 refresh_token / refresh_key 刷新 QQ 音乐登录态。
+func RefreshCookie(cookie string) (*CookieRefreshResult, error) {
+	return refreshQQMusicCookie(http.DefaultClient, cookie, qqMusicLoginEndpoints)
+}
+
+// RefreshCookie 刷新当前 QQ 实例持有的 Cookie，并在成功后同步更新实例状态与缓存。
+func (q *QQ) RefreshCookie() (*CookieRefreshResult, error) {
+	return q.refreshCookieWith(http.DefaultClient, qqMusicLoginEndpoints)
+}
+
+func (q *QQ) refreshCookieWith(client *http.Client, endpoints []string) (*CookieRefreshResult, error) {
+	result, err := refreshQQMusicCookie(client, q.cookie, endpoints)
+	if err != nil {
+		return nil, err
+	}
+	q.cookie = result.Cookie
+	q.isVipCache = nil
+	q.availableQualityCache = nil
+	return result, nil
+}
 
 func CreateQRLoginByType(loginType string) (*model.QRLoginSession, error) {
 	return defaultQQ.CreateQRLoginByType(loginType)
@@ -463,13 +501,8 @@ func fetchQQWXLoginCookies(wxCode string) (map[string]string, map[string]string,
 		return nil, nil, err
 	}
 
-	endpoints := []string{
-		"https://u.y.qq.com/cgi-bin/musicu.fcg",
-		"https://szu.y.qq.com/cgi-bin/musicu.fcg",
-		"https://shu.y.qq.com/cgi-bin/musicu.fcg",
-	}
 	var lastErr error
-	for _, apiURL := range endpoints {
+	for _, apiURL := range qqMusicLoginEndpoints {
 		req, err := http.NewRequest("POST", apiURL, strings.NewReader(string(payload)))
 		if err != nil {
 			return nil, nil, err
@@ -508,7 +541,9 @@ func fetchQQWXLoginCookies(wxCode string) (map[string]string, map[string]string,
 				Data    map[string]interface{} `json:"data"`
 			} `json:"req"`
 		}
-		if err := json.Unmarshal(body, &parsed); err != nil {
+		decoder := json.NewDecoder(bytes.NewReader(body))
+		decoder.UseNumber()
+		if err := decoder.Decode(&parsed); err != nil {
 			lastErr = fmt.Errorf("qq wx login json parse error: %w", err)
 			continue
 		}
@@ -543,6 +578,14 @@ func qqWXLoginDataCookies(data map[string]interface{}) map[string]string {
 				if strings.TrimSpace(v) != "" {
 					return strings.TrimSpace(v)
 				}
+			case json.Number:
+				if num := cleanQQPositiveInt(v.String()); num != "" {
+					return num
+				}
+			case int64:
+				if v > 0 {
+					return strconv.FormatInt(v, 10)
+				}
 			case float64:
 				if v > 0 {
 					return strconv.FormatInt(int64(v), 10)
@@ -552,7 +595,7 @@ func qqWXLoginDataCookies(data map[string]interface{}) map[string]string {
 		return ""
 	}
 
-	if musicID := value("musicid", "musicId", "userid", "user_id", "uin"); musicID != "" {
+	if musicID := value("str_musicid", "strMusicId", "musicid", "musicId", "userid", "user_id", "uin"); musicID != "" {
 		result["musicid"] = musicID
 	}
 	if musicKey := value("musickey", "music_key", "qqmusic_key", "qm_keyst", "strMusicKey"); musicKey != "" {
@@ -563,8 +606,9 @@ func qqWXLoginDataCookies(data map[string]interface{}) map[string]string {
 	if refreshKey := value("refresh_key", "refreshKey"); refreshKey != "" {
 		result["refresh_key"] = refreshKey
 	}
-	if refreshToken := value("refresh_token", "refreshToken"); refreshToken != "" {
+	if refreshToken := value("refresh_token", "refreshToken", "wxrefresh_token"); refreshToken != "" {
 		result["refresh_token"] = refreshToken
+		result["wxrefresh_token"] = refreshToken
 	}
 	if openID := value("openid", "openId", "wxopenid", "strOpenid"); openID != "" {
 		result["openid"] = openID
@@ -577,7 +621,250 @@ func qqWXLoginDataCookies(data map[string]interface{}) map[string]string {
 	if accessToken := value("access_token", "accessToken", "wxaccess_token"); accessToken != "" {
 		result["wxaccess_token"] = accessToken
 	}
+	if euin := value("encryptUin", "euin"); euin != "" {
+		result["euin"] = euin
+	}
 	return result
+}
+
+func refreshQQMusicCookie(client *http.Client, rawCookie string, endpoints []string) (*CookieRefreshResult, error) {
+	if client == nil {
+		client = http.DefaultClient
+	}
+	if len(endpoints) == 0 {
+		endpoints = qqMusicLoginEndpoints
+	}
+
+	cookies := normalizeQQMusicCookies(parseQQCookieString(rawCookie))
+	if len(cookies) == 0 {
+		return nil, fmt.Errorf("qq cookie refresh failed: cookie is empty")
+	}
+
+	loginType := detectQQCookieLoginType(cookies)
+	musickey := firstNonEmptyQQ(cookies["musickey"], cookies["qm_keyst"], cookies["qqmusic_key"])
+	refreshToken := firstNonEmptyQQ(cookies["refresh_token"], cookies["wxrefresh_token"])
+	refreshKey := strings.TrimSpace(cookies["refresh_key"])
+	openID := firstNonEmptyQQ(cookies["openid"], cookies["wxopenid"])
+	unionID := firstNonEmptyQQ(cookies["unionid"], cookies["wxunionid"])
+	accessToken := firstNonEmptyQQ(cookies["access_token"], cookies["wxaccess_token"])
+	musicID := canonicalQQCookieID(cookies, loginType)
+
+	if musicID == "" {
+		return nil, fmt.Errorf("qq cookie refresh failed: missing musicid/wxuin")
+	}
+	if refreshToken == "" && refreshKey == "" {
+		return nil, fmt.Errorf("qq cookie refresh failed: missing refresh_token/refresh_key")
+	}
+
+	var param map[string]interface{}
+	if loginType == 1 {
+		param = map[string]interface{}{
+			"openid":        openID,
+			"refresh_token": refreshToken,
+			"str_musicid":   musicID,
+			"musickey":      musickey,
+			"unionid":       unionID,
+			"refresh_key":   refreshKey,
+			"loginMode":     2,
+		}
+	} else {
+		param = map[string]interface{}{
+			"openid":        openID,
+			"access_token":  accessToken,
+			"refresh_token": refreshToken,
+			"musickey":      musickey,
+			"refresh_key":   refreshKey,
+			"loginMode":     2,
+		}
+		if idNum, err := strconv.ParseInt(musicID, 10, 64); err == nil && idNum > 0 {
+			param["musicid"] = idNum
+		} else {
+			param["str_musicid"] = musicID
+		}
+	}
+
+	gtk := strconv.Itoa(gtk33(musickey))
+	payload, err := json.Marshal(map[string]interface{}{
+		"comm": map[string]interface{}{
+			"ct":                "24",
+			"cv":                "4747474",
+			"platform":          "yqq.json",
+			"chid":              "0",
+			"uin":               musicID,
+			"g_tk":              gtk,
+			"g_tk_new_20200303": gtk,
+			"format":            "json",
+			"inCharset":         "utf-8",
+			"outCharset":        "utf-8",
+			"notice":            "0",
+			"needNewCode":       "1",
+			"tmeLoginType":      strconv.Itoa(loginType),
+		},
+		"req_0": map[string]interface{}{
+			"module": "music.login.LoginServer",
+			"method": "Login",
+			"param":  param,
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	var lastErr error
+	for _, apiURL := range endpoints {
+		req, err := http.NewRequest(http.MethodPost, apiURL, bytes.NewReader(payload))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+		req.Header.Set("Referer", "https://y.qq.com/")
+		req.Header.Set("Origin", "https://y.qq.com")
+		req.Header.Set("Content-Type", "application/json")
+
+		resp, err := client.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		setCookies := responseCookies(resp)
+		resp.Body.Close()
+		if readErr != nil {
+			lastErr = readErr
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			lastErr = fmt.Errorf("qq cookie refresh http status %d", resp.StatusCode)
+			continue
+		}
+
+		var parsed struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+			Msg     string `json:"msg"`
+			Req0    struct {
+				Code    int    `json:"code"`
+				Message string `json:"message"`
+				Msg     string `json:"msg"`
+				Data    struct {
+					OpenID             string      `json:"openid"`
+					RefreshToken       string      `json:"refresh_token"`
+					AccessToken        string      `json:"access_token"`
+					MusicID            json.Number `json:"musicid"`
+					StrMusicID         string      `json:"str_musicid"`
+					MusicKey           string      `json:"musickey"`
+					UnionID            string      `json:"unionid"`
+					RefreshKey         string      `json:"refresh_key"`
+					EncryptUin         string      `json:"encryptUin"`
+					MusicKeyCreateTime int64       `json:"musickeyCreateTime"`
+					KeyExpiresIn       int64       `json:"keyExpiresIn"`
+					LoginType          int         `json:"loginType"`
+				} `json:"data"`
+			} `json:"req_0"`
+		}
+		decoder := json.NewDecoder(bytes.NewReader(body))
+		decoder.UseNumber()
+		if err := decoder.Decode(&parsed); err != nil {
+			lastErr = fmt.Errorf("qq cookie refresh json parse error: %w", err)
+			continue
+		}
+		if parsed.Code != 0 || parsed.Req0.Code != 0 {
+			code := parsed.Req0.Code
+			if code == 0 {
+				code = parsed.Code
+			}
+			// 凭据失效/被拒类错误切换镜像端点也不会成功，直接返回。
+			if code == 1000 || code == 104400 || code == 104401 {
+				return nil, fmt.Errorf("qq cookie refresh rejected (code %d)", code)
+			}
+			msg := firstNonEmptyQQ(parsed.Req0.Message, parsed.Req0.Msg, parsed.Message, parsed.Msg)
+			if msg != "" {
+				lastErr = fmt.Errorf("qq cookie refresh api error: %s (code %d)", msg, code)
+			} else {
+				lastErr = fmt.Errorf("qq cookie refresh api error (code %d)", code)
+			}
+			continue
+		}
+
+		merged := make(map[string]string, len(cookies)+8)
+		mergeNonEmptyCookies(merged, cookies)
+		mergeNonEmptyCookies(merged, setCookies)
+
+		data := parsed.Req0.Data
+		newMusicKey := firstNonEmptyQQ(data.MusicKey, merged["qm_keyst"], merged["qqmusic_key"])
+		if newMusicKey == "" {
+			lastErr = fmt.Errorf("qq cookie refresh returned empty musickey")
+			continue
+		}
+		merged["musickey"] = newMusicKey
+		merged["qm_keyst"] = newMusicKey
+		merged["qqmusic_key"] = newMusicKey
+
+		resolvedLoginType := loginType
+		if data.LoginType > 0 {
+			resolvedLoginType = data.LoginType
+		}
+		merged["tmeLoginType"] = strconv.Itoa(resolvedLoginType)
+
+		exactID := firstNonEmptyQQ(data.StrMusicID, cleanQQPositiveInt(data.MusicID.String()), musicID)
+		if exactID != "" {
+			merged["musicid"] = exactID
+			merged["uin"] = exactID
+			if resolvedLoginType == 1 || merged["wxuin"] != "" {
+				merged["wxuin"] = exactID
+			}
+		}
+		if rt := strings.TrimSpace(data.RefreshToken); rt != "" {
+			merged["refresh_token"] = rt
+			if resolvedLoginType == 1 || merged["wxrefresh_token"] != "" {
+				merged["wxrefresh_token"] = rt
+			}
+		}
+		if rk := strings.TrimSpace(data.RefreshKey); rk != "" {
+			merged["refresh_key"] = rk
+		}
+		if at := strings.TrimSpace(data.AccessToken); at != "" {
+			if resolvedLoginType == 1 || merged["wxaccess_token"] != "" {
+				merged["wxaccess_token"] = at
+			} else {
+				merged["access_token"] = at
+			}
+		}
+		if oid := strings.TrimSpace(data.OpenID); oid != "" {
+			merged["openid"] = oid
+			if resolvedLoginType == 1 || merged["wxopenid"] != "" {
+				merged["wxopenid"] = oid
+			}
+		}
+		if uid := strings.TrimSpace(data.UnionID); uid != "" {
+			merged["unionid"] = uid
+			if resolvedLoginType == 1 || merged["wxunionid"] != "" {
+				merged["wxunionid"] = uid
+			}
+		}
+		if euin := strings.TrimSpace(data.EncryptUin); euin != "" {
+			merged["euin"] = euin
+		}
+
+		normalized := normalizeQQMusicCookies(merged)
+		var expiresAt int64
+		if data.MusicKeyCreateTime > 0 && data.KeyExpiresIn > 0 {
+			expiresAt = data.MusicKeyCreateTime + data.KeyExpiresIn
+		}
+		return &CookieRefreshResult{
+			Cookie:             joinCookieMap(normalized),
+			Cookies:            normalized,
+			MusickeyCreateTime: data.MusicKeyCreateTime,
+			KeyExpiresIn:       data.KeyExpiresIn,
+			ExpiresAt:          expiresAt,
+			LoginType:          resolvedLoginType,
+			Endpoint:           apiURL,
+		}, nil
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("qq cookie refresh failed")
+	}
+	return nil, lastErr
 }
 
 func finishQQMusicLogin(client *http.Client, jar http.CookieJar, redirectURL string) (map[string]string, error) {
@@ -871,6 +1158,12 @@ func qqUUID() string {
 func normalizeQQMusicCookies(cookies map[string]string) map[string]string {
 	result := make(map[string]string, len(cookies)+4)
 	mergeNonEmptyCookies(result, cookies)
+	// 微信登录的 musicid 为 61 位大整数；优先以未发生 float64 精度丢失的 str_musicid / wxuin 修正。
+	if exactWXID := firstNonEmptyQQ(result["str_musicid"], result["wxuin"]); exactWXID != "" && detectQQCookieLoginType(result) == 1 {
+		result["musicid"] = exactWXID
+		result["uin"] = exactWXID
+		result["wxuin"] = exactWXID
+	}
 	if result["uin"] == "" {
 		result["uin"] = firstNonEmptyQQ(result["ptui_loginuin"], result["luin"], result["pt2gguin"], result["superuin"], result["p_uin"], result["musicid"], result["userid"], result["wxuin"])
 	}
@@ -881,6 +1174,54 @@ func normalizeQQMusicCookies(cookies map[string]string) map[string]string {
 		result["qm_keyst"] = firstNonEmptyQQ(result["qqmusic_key"], result["musickey"], result["music_key"], result["p_skey"], result["skey"])
 	}
 	return result
+}
+
+func parseQQCookieString(raw string) map[string]string {
+	result := make(map[string]string)
+	for _, part := range strings.Split(raw, ";") {
+		kv := strings.SplitN(strings.TrimSpace(part), "=", 2)
+		if len(kv) != 2 {
+			continue
+		}
+		key := strings.TrimSpace(kv[0])
+		val := strings.TrimSpace(kv[1])
+		if key != "" && val != "" {
+			result[key] = val
+		}
+	}
+	return result
+}
+
+func detectQQCookieLoginType(cookies map[string]string) int {
+	switch strings.TrimSpace(cookies["tmeLoginType"]) {
+	case "1":
+		return 1
+	case "2":
+		return 2
+	}
+	musickey := firstNonEmptyQQ(cookies["musickey"], cookies["qm_keyst"], cookies["qqmusic_key"])
+	if strings.HasPrefix(musickey, "W_X_") || cookies["wxuin"] != "" || cookies["wxrefresh_token"] != "" {
+		return 1
+	}
+	return 2
+}
+
+func canonicalQQCookieID(cookies map[string]string, loginType int) string {
+	if loginType == 1 {
+		return firstNonEmptyQQ(cookies["str_musicid"], cookies["wxuin"], cookies["musicid"], cookies["uin"])
+	}
+	return firstNonEmptyQQ(cookies["str_musicid"], cookies["musicid"], cookies["uin"], cookies["wxuin"])
+}
+
+func cleanQQPositiveInt(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || raw == "0" {
+		return ""
+	}
+	if n, err := strconv.ParseInt(raw, 10, 64); err != nil || n <= 0 {
+		return ""
+	}
+	return raw
 }
 
 func hash33(s string) int {
