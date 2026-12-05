@@ -57,8 +57,17 @@ func (n *Netease) getDownloadURL(s *model.Song, levels []string, allowFallback b
 	}
 
 	for _, level := range levels {
-		url, ext, bitrate, actualLevel, err := n.getEAPIDownloadURL(songID, level)
-		if err == nil && url != "" {
+		// The unencrypted public endpoint has been more stable for ordinary
+		// tracks; keep EAPI as the fallback for qualities it resolves better.
+		resolvers := []func(string, string) (string, string, int, string, error){
+			n.getPublicDownloadURL,
+			n.getEAPIDownloadURL,
+		}
+		for _, resolve := range resolvers {
+			url, ext, bitrate, actualLevel, err := resolve(songID, level)
+			if err != nil || url == "" {
+				continue
+			}
 			requestedLevel, ok := neteaseQualityForLevel(level)
 			if !ok {
 				continue
@@ -141,4 +150,61 @@ func (n *Netease) getDownloadURL(s *model.Song, levels []string, allowFallback b
 	}
 	n.setCachedDownloadURL(songID, strings.Join(levels, ","), resp.Data[0].URL, s.Ext)
 	return resp.Data[0].URL, nil
+}
+
+// getPublicDownloadURL uses the unencrypted player/url/v1 endpoint.  It is
+// tried before EAPI because it is stable for ordinary tracks even when EAPI
+// returns an empty URL; EAPI remains the fallback for higher client-gated
+// qualities.  The result still goes through the same quality validation.
+func (n *Netease) getPublicDownloadURL(songID string, quality string) (string, string, int, string, error) {
+	params := url.Values{}
+	params.Set("ids", "["+songID+"]")
+	params.Set("level", quality)
+	params.Set("encodeType", neteasePublicEncodeType(quality))
+
+	body, err := utils.Get(neteasePublicDownloadURL+"?"+params.Encode(),
+		utils.WithHeader("Referer", Referer),
+		utils.WithHeader("Cookie", n.cookie),
+		utils.WithHeader("User-Agent", "Mozilla/5.0"),
+	)
+	if err != nil {
+		return "", "", 0, "", err
+	}
+
+	var resp struct {
+		Data []struct {
+			URL        string `json:"url"`
+			Code       int    `json:"code"`
+			Type       string `json:"type"`
+			Bitrate    int    `json:"br"`
+			Level      string `json:"level"`
+			EncodeType string `json:"encodeType"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return "", "", 0, "", fmt.Errorf("public download json parse error: %w", err)
+	}
+	if len(resp.Data) == 0 || resp.Data[0].URL == "" {
+		return "", "", 0, "", errors.New("public download url not found")
+	}
+
+	item := resp.Data[0]
+	actualLevel := strings.ToLower(strings.TrimSpace(item.Level))
+	if actualLevel == "" {
+		actualLevel = strings.ToLower(strings.TrimSpace(quality))
+	}
+	ext := normalizeNeteaseAudioType(
+		firstNeteaseNonEmpty(item.Type, item.EncodeType),
+		actualLevel,
+	)
+	return item.URL, ext, item.Bitrate, actualLevel, nil
+}
+
+func neteasePublicEncodeType(level string) string {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "lossless", "hires", "dolby", "sky", "jymaster", "jyeffect":
+		return "flac"
+	default:
+		return "mp3"
+	}
 }

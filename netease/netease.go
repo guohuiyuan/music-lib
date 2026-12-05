@@ -19,6 +19,7 @@ const (
 	SearchAPI              = "https://interface3.music.163.com/eapi/cloudsearch/pc"
 	DownloadAPI            = "http://music.163.com/weapi/song/enhance/player/url"
 	DownloadEAPI           = "https://interface3.music.163.com/eapi/song/enhance/player/url/v1"
+	DownloadPublicAPI      = "https://music.163.com/api/song/enhance/player/url/v1"
 	DetailAPI              = "https://music.163.com/weapi/v3/song/detail"
 	PlaylistAPI            = "https://music.163.com/weapi/v3/playlist/detail"
 	PlaylistCategoryAPI    = "https://music.163.com/weapi/playlist/catalogue"
@@ -27,6 +28,13 @@ const (
 	AlbumAPI               = "https://music.163.com/weapi/v1/album/%s"
 	UserAccountAPI         = "https://music.163.com/weapi/nuser/account/get"
 	RecommendedPlaylistAPI = "https://music.163.com/weapi/personalized/playlist"
+)
+
+var (
+	// Kept as vars so the download fallback can be exercised against httptest
+	// servers without changing production endpoints.
+	neteaseDownloadEAPIURL   = DownloadEAPI
+	neteasePublicDownloadURL = DownloadPublicAPI
 )
 
 type Netease struct {
@@ -634,7 +642,7 @@ func (n *Netease) getEAPIDownloadURL(songID string, quality string) (string, str
 		return "", "", 0, "", fmt.Errorf("invalid song id: %v", err)
 	}
 
-	headerJSON := `{"os":"pc","appver":"","osver":"","deviceId":"pyncm!","requestId":"12345678"}`
+	headerJSON := fmt.Sprintf(`{"os":"pc","appver":"%s","osver":"","deviceId":"pyncm!","requestId":"12345678"}`, neteaseClientAppVer)
 	encodeType := "flac"
 	if strings.EqualFold(strings.TrimSpace(quality), "vivid") {
 		// 网易云目前只通过 Android 客户端开放 vivid 音质。
@@ -650,7 +658,7 @@ func (n *Netease) getEAPIDownloadURL(songID string, quality string) (string, str
 	}
 
 	payloadBytes, _ := json.Marshal(payload)
-	params := EncryptEApi(DownloadEAPI, string(payloadBytes))
+	params := EncryptEApi(neteaseDownloadEAPIURL, string(payloadBytes))
 
 	form := url.Values{}
 	form.Set("params", params)
@@ -662,7 +670,7 @@ func (n *Netease) getEAPIDownloadURL(songID string, quality string) (string, str
 		utils.WithRandomIPHeader(),
 	}
 
-	body, err := utils.Post(DownloadEAPI, strings.NewReader(form.Encode()), headers...)
+	body, err := utils.Post(neteaseDownloadEAPIURL, strings.NewReader(form.Encode()), headers...)
 	if err != nil {
 		return "", "", 0, "", err
 	}
