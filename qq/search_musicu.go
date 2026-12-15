@@ -1,10 +1,13 @@
 package qq
 
 import (
+	"bytes"
+	"crypto/sha1"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -19,7 +22,28 @@ const (
 	qqMusicuSearchDelay   = 250 * time.Millisecond
 )
 
-var qqMusicuSearchEndpoint = "https://u.y.qq.com/cgi-bin/musicu.fcg"
+var qqMusicuSearchEndpoint = "https://u.y.qq.com/cgi-bin/musics.fcg"
+
+// qqSearchSign 按 musics.fcg 的 zzc 规则对实际发送的 JSON 字节签名。
+func qqSearchSign(body []byte) string {
+	digest := sha1.Sum(body)
+	hash := hex.EncodeToString(digest[:])
+	pick := func(indices ...int) string {
+		var part strings.Builder
+		for _, i := range indices {
+			part.WriteByte(hash[i])
+		}
+		return part.String()
+	}
+
+	mask := [sha1.Size]byte{89, 39, 179, 150, 218, 82, 58, 252, 177, 52, 186, 123, 120, 64, 242, 133, 143, 161, 121, 179}
+	for i, b := range mask {
+		digest[i] ^= b
+	}
+	middle := base64.RawStdEncoding.EncodeToString(digest[:])
+	middle = strings.NewReplacer("+", "", "/", "").Replace(middle)
+	return "zzc" + pick(23, 14, 6, 36, 16, 7, 19) + strings.ToLower(middle) + pick(16, 1, 32, 12, 19, 27, 8, 5)
+}
 
 type qqMusicuSearchSong struct {
 	ID       int64  `json:"id"`
@@ -110,6 +134,8 @@ func (q *QQ) searchMusicuAlbums(keyword string) ([]model.Playlist, error) {
 }
 
 func (q *QQ) requestMusicuSearch(keyword string, searchType int) (json.RawMessage, error) {
+	// 桌面端的搜索 ID 由 32 位十六进制串和 5 位数字组成，每次重试也要重新签名。
+	searchID := strings.ToUpper(strings.ReplaceAll(qqUUID(), "-", "")) + fmt.Sprintf("%05d", time.Now().UnixMilli()%100000)
 	payload := map[string]interface{}{
 		"comm": map[string]interface{}{
 			"ct":  "19",
@@ -124,6 +150,8 @@ func (q *QQ) requestMusicuSearch(keyword string, searchType int) (json.RawMessag
 				"num_per_page": 20,
 				"page_num":     1,
 				"query":        keyword,
+				"remoteplace":  "txt.newclient.top",
+				"searchid":     searchID,
 				"search_type":  searchType,
 			},
 		},
@@ -133,19 +161,15 @@ func (q *QQ) requestMusicuSearch(keyword string, searchType int) (json.RawMessag
 		return nil, err
 	}
 
-	params := url.Values{}
-	// url.Values 会把空格编码成 +，musicu.fcg 不接受 %20。
-	params.Set("data", string(raw))
-	apiURL := qqMusicuSearchEndpoint + "?" + params.Encode()
-
-	body, err := utils.Get(apiURL,
+	// 未签名的 musicu.fcg 搜索可能返回 2001，歌曲和专辑统一使用签名请求。
+	apiURL := qqMusicuSearchEndpoint + "?sign=" + qqSearchSign(raw)
+	body, err := utils.Post(apiURL, bytes.NewReader(raw),
+		utils.WithHeader("Content-Type", "application/json"),
 		utils.WithHeader("User-Agent", qqMusicuSearchUA),
 		utils.WithHeader("Referer", "https://y.qq.com/"),
 		utils.WithHeader("Accept", "application/json, text/plain, */*"),
 		utils.WithHeader("Cookie", q.cookie),
 	)
-	// 不要加 WithRandomIPHeader：实测 musicu.fcg 对带 X-Forwarded-For 的
-	// 搜索请求会返回 2001/空列表。
 	if err != nil {
 		return nil, fmt.Errorf("qq musicu search request failed: %w", err)
 	}

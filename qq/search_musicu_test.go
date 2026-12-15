@@ -2,18 +2,55 @@ package qq
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
-	"strings"
+	"os"
+	"sync/atomic"
 	"testing"
 )
 
+func TestQQSearchSign(t *testing.T) {
+	body := []byte(`{"comm":{"ct":"19","cv":"1859","uin":"0"},"req_1":{"method":"DoSearchForQQMusicDesktop","module":"music.search.SearchCgiService","param":{"grp":1,"num_per_page":20,"page_num":1,"query":"2001","search_type":0}}}`)
+	if got := qqSearchSign(body); got != "zzce5b60c4o5tbkpgztks8qhr1trimotpxg7k02b84242" {
+		t.Fatalf("unexpected search signature: %q", got)
+	}
+}
+
 func TestRequestMusicuSearchShapeAndHeaders(t *testing.T) {
-	var captured *http.Request
+	var attempts atomic.Int32
+	var firstSign atomic.Value
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		captured = r.Clone(r.Context())
+		if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" {
+			t.Errorf("expected JSON POST, got %s %q", r.Method, r.Header.Get("Content-Type"))
+		}
+		if got := r.Header.Get("X-Forwarded-For"); got != "" {
+			t.Errorf("musicu search must not send X-Forwarded-For: %q", got)
+		}
+		if got := r.Header.Get("Cookie"); got != "uin=123" {
+			t.Errorf("unexpected cookie: %q", got)
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		sign := r.URL.Query().Get("sign")
+		if sign != qqSearchSign(body) {
+			t.Errorf("signature does not match request body")
+		}
+		checkMusicuSearchPayload(t, body)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"code":0,"req_1":{"code":0,"data":{"body":{}}}}`))
+		// HTTP 200 仍可能包含模块错误码 2001。
+		if attempts.Add(1) == 1 {
+			firstSign.Store(sign)
+			_, _ = w.Write([]byte(`{"code":0,"req_1":{"code":2001}}`))
+			return
+		}
+		if firstSign.Load() == sign {
+			t.Error("retry reused the same signed request")
+		}
+		_, _ = w.Write([]byte(`{"code":0,"req_1":{"code":0,"data":{"body":{"album":{"list":[{"albumMID":"album1","albumName":"2001"}]}}}}}`))
 	}))
 	defer server.Close()
 
@@ -21,39 +58,38 @@ func TestRequestMusicuSearchShapeAndHeaders(t *testing.T) {
 	qqMusicuSearchEndpoint = server.URL
 	t.Cleanup(func() { qqMusicuSearchEndpoint = oldEndpoint })
 
-	data, err := New("").requestMusicuSearch("hello world", 0)
+	albums, err := New("uin=123").SearchAlbum("晴天 & hello world")
 	if err != nil {
-		t.Fatalf("requestMusicuSearch: %v", err)
+		t.Fatalf("SearchAlbum: %v", err)
 	}
-	if len(data) == 0 || captured == nil {
-		t.Fatal("request was not captured")
+	if len(albums) != 1 || albums[0].ID != "album1" || attempts.Load() != 2 {
+		t.Fatalf("unexpected result after %d attempts: %v", attempts.Load(), albums)
 	}
-	if got := captured.Header.Get("X-Forwarded-For"); got != "" {
-		t.Fatalf("musicu search must not send X-Forwarded-For: %q", got)
-	}
-	if !strings.Contains(captured.URL.RawQuery, "hello+world") {
-		t.Fatalf("query spaces must be form-encoded as +, raw query=%q", captured.URL.RawQuery)
-	}
+}
 
+func checkMusicuSearchPayload(t *testing.T, body []byte) {
+	t.Helper()
 	var payload struct {
 		Req struct {
 			Module string `json:"module"`
 			Method string `json:"method"`
 			Param  struct {
 				Query      string `json:"query"`
+				SearchID   string `json:"searchid"`
 				SearchType int    `json:"search_type"`
 			} `json:"param"`
 		} `json:"req_1"`
 	}
-	rawData := captured.URL.Query().Get("data")
-	if err := json.Unmarshal([]byte(rawData), &payload); err != nil {
-		t.Fatalf("decode data payload: %v", err)
+	if err := json.Unmarshal(body, &payload); err != nil {
+		t.Errorf("decode data payload: %v", err)
+		return
 	}
 	if payload.Req.Module != "music.search.SearchCgiService" ||
 		payload.Req.Method != "DoSearchForQQMusicDesktop" ||
-		payload.Req.Param.Query != "hello world" ||
-		payload.Req.Param.SearchType != 0 {
-		t.Fatalf("unexpected musicu payload: %+v", payload)
+		payload.Req.Param.Query != "晴天 & hello world" ||
+		len(payload.Req.Param.SearchID) != 37 ||
+		payload.Req.Param.SearchType != 2 {
+		t.Errorf("unexpected musicu payload: %+v", payload)
 	}
 }
 
@@ -157,5 +193,20 @@ func TestParseQQMusicuAlbums(t *testing.T) {
 	}
 	if album.Extra["publish_time"] != "1992-02-14" {
 		t.Fatalf("unexpected album extra: %#v", album.Extra)
+	}
+}
+
+func TestQQMusicuSearchIntegration(t *testing.T) {
+	if os.Getenv("MUSICLIB_RUN_QQ_SEARCH_INTEGRATION") != "1" {
+		t.Skip("set MUSICLIB_RUN_QQ_SEARCH_INTEGRATION=1 to probe QQ search")
+	}
+	client := New("")
+	songs, err := client.Search("2001")
+	if err != nil || len(songs) == 0 {
+		t.Errorf("Search(2001): got %d songs, err=%v", len(songs), err)
+	}
+	albums, err := client.SearchAlbum("2001")
+	if err != nil || len(albums) == 0 {
+		t.Errorf("SearchAlbum(2001): got %d albums, err=%v", len(albums), err)
 	}
 }
