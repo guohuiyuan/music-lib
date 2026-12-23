@@ -21,9 +21,7 @@ const (
 )
 
 type QQ struct {
-	cookie                string
-	isVipCache            *bool
-	availableQualityCache []model.AudioQualityOption
+	cookie string
 }
 
 func New(cookie string) *QQ { return &QQ{cookie: cookie} }

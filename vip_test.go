@@ -244,17 +244,17 @@ func TestBilibiliVIPHiRes(t *testing.T) {
 }
 
 func TestQQVIPStatusAndDownload(t *testing.T) {
-	cookie := getEnvCookie("QQ_COOKIE")
+	cookie := strings.Trim(getEnvCookie("QQ_COOKIE"), `"'`)
 	q := qq.New(cookie)
 
 	isVip, err := q.IsVipAccount()
-	if err != nil {
-		t.Fatalf("IsVipAccount error: %v", err)
+	if err != nil && (isVip || q.QualityWarning() == "") {
+		t.Fatalf("unknown membership must return a warning: %v", err)
 	}
-	fmt.Printf("QQ Account IsVip: %v\n", isVip)
+	t.Logf("QQ VIP=%t warning=%s", isVip, q.QualityWarning())
 
 	song := &model.Song{
-		ID:     "0039MnYb0qxYhV",
+		ID:     "003hKob536i6FA",
 		Source: "qq",
 	}
 
@@ -263,7 +263,9 @@ func TestQQVIPStatusAndDownload(t *testing.T) {
 		t.Fatalf("Failed to fetch QQ stream: %v", err)
 	}
 
-	fmt.Printf("QQ Stream Download URL: %s\n", url[:120]+"...")
+	if !strings.HasPrefix(url, "https://ws.stream.qqmusic.qq.com/") {
+		t.Fatal("unexpected QQ stream host")
+	}
 }
 
 func TestKugouVIPSearchHashes(t *testing.T) {

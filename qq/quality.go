@@ -6,14 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/guohuiyuan/music-lib/model"
-	"github.com/guohuiyuan/music-lib/utils"
 )
 
-const qqQualityProbeSongMID = "0039MnYb0qxYhV"
+const (
+	qqQualityProbeSongMID = "003hKob536i6FA" // 《起风了》免费版本
+	qqPaidProbeSongMID    = "0039MnYb0qxYhV" // 《晴天》付费版本
+)
 
 type qualityCandidate struct {
 	prefix  string
@@ -55,7 +59,7 @@ var qqQualityCandidates = []qualityCandidate{
 		prefix: "O801",
 		ext:    "ogg",
 		quality: model.AudioQualityOption{
-			Value: model.AudioQualityUltra, Label: "超高品质", Format: "ogg", Bitrate: 640, VIP: true,
+			Value: model.AudioQualityUltra, Label: "超高品质", Format: "ogg", Bitrate: 640,
 		},
 	},
 	{
@@ -83,46 +87,21 @@ func ListQualityOptions() []model.AudioQualityOption {
 	return options
 }
 
-// AvailableQualityOptions 探测当前账号并返回实际能选到的档位。只有探测返回
-// 可播放地址时才会包含该档位，因为匿名可拿到的元数据不代表匿名可播放。
+// AvailableQualityOptions 返回可选的偏好档位，具体歌曲仍需单独查询播放地址。
 func (q *QQ) AvailableQualityOptions() ([]model.AudioQualityOption, error) {
-	if q.availableQualityCache != nil {
-		return append([]model.AudioQualityOption(nil), q.availableQualityCache...), nil
-	}
-
-	purls, err := q.requestQualityURLs(qqQualityProbeSongMID, qqQualityCandidates)
-	if err != nil {
-		isVip := false
-		q.isVipCache = &isVip
-		if strings.TrimSpace(q.cookie) == "" {
-			// QQ 目前对匿名 vkey 请求返回 API code 1000。
-			// 元数据搜索仍然可用，但没有任何可播放的音频档位。
-			q.availableQualityCache = []model.AudioQualityOption{}
-			return []model.AudioQualityOption{}, nil
-		}
-		return nil, err
-	}
-
-	options := availableQualityOptionsFromPurls(qqQualityProbeSongMID, purls)
-	q.availableQualityCache = append([]model.AudioQualityOption(nil), options...)
-	isVip := false
-	for _, option := range options {
-		if option.VIP {
-			isVip = true
-			break
-		}
-	}
-	q.isVipCache = &isVip
-	return append([]model.AudioQualityOption(nil), options...), nil
+	p := q.probeAccount()
+	return append([]model.AudioQualityOption(nil), p.options...), p.qualityErr
 }
 
-func availableQualityOptionsFromPurls(songMID string, purls map[string]string) []model.AudioQualityOption {
+func availableQualityOptionsFromPurls(songMIDs []string, purls map[string]string) []model.AudioQualityOption {
 	options := make([]model.AudioQualityOption, 0, len(qqQualityCandidates))
 	for _, candidate := range qqQualityCandidates {
-		if purls[qualityFilename(songMID, candidate)] == "" {
-			continue
+		for _, mid := range songMIDs {
+			if purls[qualityFilename(mid, candidate)] != "" {
+				options = append(options, candidate.quality)
+				break
+			}
 		}
-		options = append(options, candidate.quality)
 	}
 	return options
 }
@@ -144,17 +123,37 @@ func qualityFilename(songMID string, candidate qualityCandidate) string {
 	return fmt.Sprintf("%s%s%s.%s", candidate.prefix, songMID, songMID, candidate.ext)
 }
 
-func (q *QQ) requestQualityURLs(songMID string, candidates []qualityCandidate) (map[string]string, error) {
+var qqMusicuEndpoint = "https://u.y.qq.com/cgi-bin/musicu.fcg"
+
+type qualityResponse struct {
+	accountResponse
+	Code *int
+	Req1 qualityBatch `json:"req_1"`
+}
+
+type qualityBatch struct {
+	Code *int
+	Data struct {
+		MidURLInfo []struct {
+			Filename, Purl string
+			Result         int
+		}
+	}
+}
+
+func (q *QQ) fetchQuality(songMIDs []string, candidates []qualityCandidate, checkAccount bool) (*qualityResponse, error) {
+	uin, _ := strconv.ParseUint(normalizeQQUIN(q.cookie), 10, 64)
 	r := rand.New(rand.NewSource(time.Now().UnixNano()))
 	guid := fmt.Sprintf("%d", r.Int63n(9000000000)+1000000000)
 
-	filenames := make([]string, 0, len(candidates))
-	songmids := make([]string, 0, len(candidates))
-	songtypes := make([]int, 0, len(candidates))
-	for _, candidate := range candidates {
-		filenames = append(filenames, qualityFilename(songMID, candidate))
-		songmids = append(songmids, songMID)
-		songtypes = append(songtypes, 0)
+	count := len(songMIDs) * len(candidates)
+	filenames := make([]string, 0, count)
+	songmids := make([]string, 0, count)
+	for _, mid := range songMIDs {
+		for _, candidate := range candidates {
+			filenames = append(filenames, qualityFilename(mid, candidate))
+			songmids = append(songmids, mid)
+		}
 	}
 
 	reqData := map[string]interface{}{
@@ -167,7 +166,7 @@ func (q *QQ) requestQualityURLs(songMID string, candidates []qualityCandidate) (
 			"notice":      0,
 			"platform":    "yqq.json",
 			"needNewCode": 1,
-			"uin":         0,
+			"uin":         uin,
 		},
 		"req_1": map[string]interface{}{
 			"module": "music.vkey.GetVkey",
@@ -175,8 +174,8 @@ func (q *QQ) requestQualityURLs(songMID string, candidates []qualityCandidate) (
 			"param": map[string]interface{}{
 				"guid":      guid,
 				"songmid":   songmids,
-				"songtype":  songtypes,
-				"uin":       "0",
+				"songtype":  make([]int, count),
+				"uin":       strconv.FormatUint(uin, 10),
 				"loginflag": 1,
 				"platform":  "20",
 				"filename":  filenames,
@@ -184,44 +183,52 @@ func (q *QQ) requestQualityURLs(songMID string, candidates []qualityCandidate) (
 		},
 	}
 
+	if checkAccount {
+		reqData["vip"] = map[string]any{"module": "VipLogin.VipLoginInter", "method": "vip_login_base", "param": struct{}{}}
+		reqData["login"] = map[string]any{"module": "music.UserInfo.userInfoServer", "method": "GetLoginUserInfo", "param": struct{}{}}
+	}
 	jsonData, err := json.Marshal(reqData)
-	if err != nil {
-		return nil, fmt.Errorf("qq geturl request encode error: %w", err)
-	}
-	headers := []utils.RequestOption{
-		utils.WithHeader("User-Agent", UserAgent),
-		utils.WithHeader("Referer", DownloadReferer),
-		utils.WithHeader("Content-Type", "application/json"),
-		utils.WithHeader("Cookie", q.cookie),
-		utils.WithRandomIPHeader(),
-	}
-
-	body, err := utils.Post("https://u.y.qq.com/cgi-bin/musicu.fcg", bytes.NewReader(jsonData), headers...)
 	if err != nil {
 		return nil, err
 	}
-
-	var result struct {
-		Req1 struct {
-			Code int `json:"code"`
-			Data struct {
-				MidUrlInfo []struct {
-					Filename string `json:"filename"`
-					Purl     string `json:"purl"`
-				} `json:"midurlinfo"`
-			} `json:"data"`
-		} `json:"req_1"`
+	req, err := http.NewRequest(http.MethodPost, qqMusicuEndpoint, bytes.NewReader(jsonData))
+	if err != nil {
+		return nil, err
 	}
-	if err := json.Unmarshal(body, &result); err != nil {
+	req.Header.Set("User-Agent", UserAgent)
+	req.Header.Set("Referer", DownloadReferer)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Cookie", q.cookie)
+	client := http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("qq geturl http status: %d", resp.StatusCode)
+	}
+	var result qualityResponse
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, fmt.Errorf("qq geturl json parse error: %w", err)
 	}
-	if result.Req1.Code != 0 {
-		return nil, fmt.Errorf("qq geturl api error code: %d", result.Req1.Code)
+	if result.Code == nil || *result.Code != 0 {
+		return nil, errors.New("qq geturl request failed")
 	}
+	return &result, nil
+}
 
-	purls := make(map[string]string, len(result.Req1.Data.MidUrlInfo))
-	for _, info := range result.Req1.Data.MidUrlInfo {
-		if info.Filename != "" && info.Purl != "" {
+func (result *qualityResponse) urls() (map[string]string, error) {
+	batch := result.Req1
+	purls := make(map[string]string, len(batch.Data.MidURLInfo))
+	if batch.Code == nil {
+		return nil, errors.New("qq geturl missing response")
+	}
+	if *batch.Code != 0 {
+		return nil, fmt.Errorf("qq geturl api error code: %d", *batch.Code)
+	}
+	for _, info := range batch.Data.MidURLInfo {
+		if info.Result == 0 && info.Filename != "" && strings.TrimSpace(info.Purl) != "" {
 			purls[info.Filename] = info.Purl
 		}
 	}
@@ -260,7 +267,11 @@ func (q *QQ) GetDownloadURLWithQuality(s *model.Song, quality string) (string, e
 		candidates = []qualityCandidate{candidate}
 	}
 
-	purls, err := q.requestQualityURLs(songMID, candidates)
+	resp, err := q.fetchQuality([]string{songMID}, candidates, false)
+	if err != nil {
+		return "", err
+	}
+	purls, err := resp.urls()
 	if err != nil {
 		return "", err
 	}

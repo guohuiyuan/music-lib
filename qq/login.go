@@ -232,7 +232,6 @@ func (q *QQ) CheckQRLogin(key string) (*model.QRLoginResult, error) {
 		result.Cookies = normalizeQQMusicCookies(cookies)
 		result.Cookie = joinCookieMap(result.Cookies)
 		q.cookie = result.Cookie
-		q.isVipCache = nil
 		return result, nil
 	}
 	result.Status = model.QRLoginStatusFailed
@@ -357,7 +356,6 @@ func (q *QQ) CheckWXQRLogin(key string) (*model.QRLoginResult, error) {
 	result.Cookies = normalizeQQMusicCookies(cookies)
 	result.Cookie = joinCookieMap(result.Cookies)
 	q.cookie = result.Cookie
-	q.isVipCache = nil
 	return result, nil
 }
 

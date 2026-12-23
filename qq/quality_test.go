@@ -59,7 +59,7 @@ func TestAvailableQualityOptionsFromPurls(t *testing.T) {
 		qualityFilename(songMID, mustQualityCandidate(t, model.AudioQualityMaster)): "master",
 		qualityFilename(songMID, mustQualityCandidate(t, model.AudioQualityHigh)):   "high",
 	}
-	options := availableQualityOptionsFromPurls(songMID, purls)
+	options := availableQualityOptionsFromPurls([]string{songMID}, purls)
 	got := make([]model.AudioQuality, 0, len(options))
 	for _, option := range options {
 		got = append(got, option.Value)
