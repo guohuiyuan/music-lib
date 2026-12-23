@@ -3,7 +3,9 @@ package apple
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -21,7 +23,7 @@ const (
 
 type Apple struct {
 	cookie     string // media-user-token 用户令牌
-	token      string // bearer token 访问令牌
+	token      string // 仅保存调用方显式提供的开发者令牌
 	storefront string
 }
 
@@ -30,8 +32,8 @@ func New(cookie string) *Apple {
 	// Cookie 格式："media-user-token=xxx" 或 "token=xxx;media-user-token=xxx;storefront=cn"
 	if cookie != "" {
 		parts := parseCookieParts(cookie)
-		if v := parts["media-user-token"]; v != "" {
-			a.cookie = v
+		if _, ok := parts["media-user-token"]; ok || parts["token"] != "" || parts["storefront"] != "" {
+			a.cookie = parts["media-user-token"]
 		}
 		if v := parts["storefront"]; v != "" {
 			a.storefront = v
@@ -158,21 +160,9 @@ func (a *Apple) GetCategoryPlaylists(categoryID string, page, limit int) ([]mode
 	return all, nil
 }
 
-func (a *Apple) ensureToken() error {
-	if a.token != "" {
-		return nil
-	}
-	token, err := fetchAppleToken()
-	if err != nil {
-		return err
-	}
-	a.token = token
-	return nil
-}
-
-func (a *Apple) ampHeaders() []utils.RequestOption {
+func (a *Apple) ampHeaders(token string) []utils.RequestOption {
 	opts := []utils.RequestOption{
-		utils.WithHeader("Authorization", "Bearer "+a.token),
+		utils.WithHeader("Authorization", "Bearer "+token),
 		utils.WithHeader("Origin", appleHomepageURL),
 	}
 	if a.cookie != "" {
@@ -190,15 +180,28 @@ func (a *Apple) ampGet(uri string, params url.Values) ([]byte, error) {
 }
 
 func (a *Apple) ampGetRaw(uri string) ([]byte, error) {
-	if err := a.ensureToken(); err != nil {
-		return nil, err
-	}
-
 	fullURL := uri
 	if strings.HasPrefix(uri, "/") {
 		fullURL = appleAmpAPIURL + uri
 	}
-	return utils.Get(fullURL, a.ampHeaders()...)
+	if a.token != "" {
+		return utils.Get(fullURL, a.ampHeaders(a.token)...)
+	}
+
+	for attempt := 0; ; attempt++ {
+		token, err := developerTokens.get()
+		if err != nil {
+			return nil, err
+		}
+		body, err := utils.Get(fullURL, a.ampHeaders(token.value)...)
+		if !errors.Is(err, utils.HTTPStatusError(http.StatusUnauthorized)) {
+			return body, err
+		}
+		developerTokens.invalidate(token)
+		if attempt == 1 {
+			return nil, err
+		}
+	}
 }
 
 // Search 在 Apple Music 曲库中搜索歌曲。

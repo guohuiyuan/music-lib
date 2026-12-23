@@ -13,6 +13,13 @@ var defaultClient = &http.Client{
 	Timeout: 2 * time.Minute,
 }
 
+// HTTPStatusError is the non-200 response status returned by Get.
+type HTTPStatusError int
+
+func (s HTTPStatusError) Error() string {
+	return fmt.Sprintf("http request failed: status %d", int(s))
+}
+
 // RequestOption 定义请求选项函数
 type RequestOption func(*http.Request)
 
@@ -45,7 +52,7 @@ func Get(url string, opts ...RequestOption) ([]byte, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("http request failed: status %d", resp.StatusCode)
+		return nil, HTTPStatusError(resp.StatusCode)
 	}
 
 	return io.ReadAll(resp.Body)
