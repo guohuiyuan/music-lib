@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -312,35 +311,26 @@ func (k *Kugou) SearchPlaylist(keyword string) ([]model.Playlist, error) {
 }
 
 func (k *Kugou) GetPlaylistSongs(id string) ([]model.Song, error) {
-	if listID, ok := parseKugouCloudlistID(id); ok {
-		_, songs, err := k.fetchCloudlistDetail(listID)
-		return songs, err
-	}
-	_, songs, err := k.fetchPlaylistDetail(id)
+	_, songs, err := k.GetPlaylistDetail(id)
 	return songs, err
+}
+
+// GetPlaylistDetail retains Kugou's row count even when some entries are
+// shielded and carry no song metadata.
+func (k *Kugou) GetPlaylistDetail(id string) (*model.Playlist, []model.Song, error) {
+	if listID, ok := parseKugouCloudlistID(id); ok {
+		return k.fetchCloudlistDetail(listID)
+	}
+	return k.fetchPlaylistDetail(id)
 }
 
 // ParsePlaylist 解析歌单链接
 func (k *Kugou) ParsePlaylist(link string) (*model.Playlist, []model.Song, error) {
-	// 链接格式: https://www.kugou.com/yy/special/single/546903.html
-	switch {
-	case strings.Contains(link, "/yy/special/single/"):
-		re := regexp.MustCompile(`special/single/(\d+)\.html`)
-		matches := re.FindStringSubmatch(link)
-		if len(matches) < 2 {
-			return nil, nil, errors.New("invalid kugou playlist link")
-		}
-		return k.fetchPlaylistDetail(matches[1])
-	case strings.Contains(link, "/songlist/"):
-		re := regexp.MustCompile(`songlist/(gcid_[a-zA-Z0-9]+)`)
-		matches := re.FindStringSubmatch(link)
-		if len(matches) < 2 {
-			return nil, nil, errors.New("invalid kugou songlist link")
-		}
-		return k.fetchPlaylistDetail(matches[1])
-	default:
-		return nil, nil, errors.New("invalid kugou playlist link")
+	id, err := playlistIDFromLink(link)
+	if err != nil {
+		return nil, nil, err
 	}
+	return k.fetchPlaylistDetail(id)
 }
 
 // GetRecommendedPlaylists 获取推荐歌单

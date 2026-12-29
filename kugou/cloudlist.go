@@ -12,12 +12,23 @@ import (
 )
 
 func (k *Kugou) fetchCloudlistDetail(listID string) (*model.Playlist, []model.Song, error) {
+	pl := &model.Playlist{Source: "kugou", ID: kugouCloudlistID(listID)}
+	return loadPlaylistPages(pl, func(page int) (playlistPage, error) {
+		body, err := k.cloudlistPage(listID, page)
+		if err != nil {
+			return playlistPage{}, err
+		}
+		return parseCloudPage(body, listID)
+	})
+}
+
+func (k *Kugou) cloudlistPage(listID string, page int) ([]byte, error) {
 	cookie := parseKugouCookie(k.cookie)
 	userID := strings.TrimSpace(cookie["userid"])
 	token := strings.TrimSpace(cookie["token"])
 	mid := strings.TrimSpace(cookie["KUGOU_API_MID"])
 	if listID == "" || userID == "" || userID == "0" || token == "" || mid == "" {
-		return nil, nil, fmt.Errorf("kugou cloudlist detail requires listid, userid, token and KUGOU_API_MID")
+		return nil, fmt.Errorf("kugou cloudlist detail requires listid, userid, token and KUGOU_API_MID")
 	}
 
 	dfid := firstNonEmpty(cookie["dfid"], "-")
@@ -38,16 +49,16 @@ func (k *Kugou) fetchCloudlistDetail(listID string) (*model.Playlist, []model.So
 		UserID:          userID,
 		AreaCode:        1,
 		ShowRelateGoods: 1,
-		PageSize:        300,
+		PageSize:        playlistPageSize,
 		AllPlatform:     1,
 		ShowCover:       1,
 		Type:            0,
 		Token:           token,
-		Page:            1,
+		Page:            page,
 	}
 	jsonData, err := json.Marshal(data)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	params := map[string]string{
 		"dfid":       dfid,
@@ -60,7 +71,7 @@ func (k *Kugou) fetchCloudlistDetail(listID string) (*model.Playlist, []model.So
 		"userid":     userID,
 	}
 	apiURL := buildKugouAndroidURL("https://gateway.kugou.com/v4/get_list_all_file", params, string(jsonData))
-	body, err := utils.Post(apiURL, strings.NewReader(string(jsonData)),
+	return utils.Post(apiURL, strings.NewReader(string(jsonData)),
 		utils.WithHeader("User-Agent", "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi"),
 		utils.WithHeader("Content-Type", "application/json"),
 		utils.WithHeader("x-router", "cloudlist.service.kugou.com"),
@@ -74,79 +85,82 @@ func (k *Kugou) fetchCloudlistDetail(listID string) (*model.Playlist, []model.So
 		utils.WithHeader("Cookie", k.cookie),
 		utils.WithRandomIPHeader(),
 	)
-	if err != nil {
-		return nil, nil, err
-	}
+}
 
+type cloudSong struct {
+	ID            interface{} `json:"ID"`
+	Hash          string      `json:"hash"`
+	FileHash      string      `json:"FileHash"`
+	SQFileHash    string      `json:"SQFileHash"`
+	HQFileHash    string      `json:"HQFileHash"`
+	ResFileHash   string      `json:"ResFileHash"`
+	Name          string      `json:"name"`
+	FileName      string      `json:"filename"`
+	Timelen       int         `json:"timelen"`
+	Size          int64       `json:"size"`
+	FileSize      int64       `json:"filesize"`
+	SQFileSize    int64       `json:"SQFileSize"`
+	HQFileSize    int64       `json:"HQFileSize"`
+	ResFileSize   int64       `json:"ResFileSize"`
+	Bitrate       int         `json:"bitrate"`
+	AlbumID       interface{} `json:"album_id"`
+	AlbumIDLegacy interface{} `json:"AlbumID"`
+	AlbumAudioID  interface{} `json:"album_audio_id"`
+	MixSongID     interface{} `json:"MixSongID"`
+	AudioID       interface{} `json:"audio_id"`
+	Audioid       interface{} `json:"Audioid"`
+	Cover         string      `json:"cover"`
+	MVHash        string      `json:"mvhash"`
+	Privilege     int         `json:"privilege"`
+	RelateGoods   []struct {
+		Hash      string `json:"hash"`
+		Bitrate   int    `json:"bitrate"`
+		Privilege int    `json:"privilege"`
+		Size      int64  `json:"size"`
+	} `json:"relate_goods"`
+	AlbumInfo struct {
+		ID   interface{} `json:"id"`
+		Name string      `json:"name"`
+	} `json:"albuminfo"`
+	SingerInfo []struct {
+		Name string `json:"name"`
+	} `json:"singerinfo"`
+	TransParam struct {
+		UnionCover     string `json:"union_cover"`
+		Ogg320Hash     string `json:"ogg_320_hash"`
+		Ogg128Hash     string `json:"ogg_128_hash"`
+		Ogg320FileSize int64  `json:"ogg_320_filesize"`
+		Ogg128FileSize int64  `json:"ogg_128_filesize"`
+	} `json:"trans_param"`
+}
+
+func parseCloudPage(body []byte, listID string) (playlistPage, error) {
 	var resp struct {
-		Status    int    `json:"status"`
-		ErrorCode int    `json:"error_code"`
-		Errcode   int    `json:"errcode"`
-		Error     string `json:"error"`
+		Status    int `json:"status"`
+		ErrorCode int `json:"error_code"`
+		Errcode   int `json:"errcode"`
 		Data      struct {
-			Count interface{} `json:"count"`
-			Info  []struct {
-				ID            interface{} `json:"ID"`
-				Hash          string      `json:"hash"`
-				FileHash      string      `json:"FileHash"`
-				SQFileHash    string      `json:"SQFileHash"`
-				HQFileHash    string      `json:"HQFileHash"`
-				ResFileHash   string      `json:"ResFileHash"`
-				Name          string      `json:"name"`
-				FileName      string      `json:"filename"`
-				Timelen       int         `json:"timelen"`
-				Size          int64       `json:"size"`
-				FileSize      int64       `json:"filesize"`
-				SQFileSize    int64       `json:"SQFileSize"`
-				HQFileSize    int64       `json:"HQFileSize"`
-				ResFileSize   int64       `json:"ResFileSize"`
-				Bitrate       int         `json:"bitrate"`
-				AlbumID       interface{} `json:"album_id"`
-				AlbumIDLegacy interface{} `json:"AlbumID"`
-				AlbumAudioID  interface{} `json:"album_audio_id"`
-				MixSongID     interface{} `json:"MixSongID"`
-				AudioID       interface{} `json:"audio_id"`
-				Audioid       interface{} `json:"Audioid"`
-				Cover         string      `json:"cover"`
-				MVHash        string      `json:"mvhash"`
-				Privilege     int         `json:"privilege"`
-				RelateGoods   []struct {
-					Hash      string `json:"hash"`
-					Bitrate   int    `json:"bitrate"`
-					Privilege int    `json:"privilege"`
-					Size      int64  `json:"size"`
-				} `json:"relate_goods"`
-				AlbumInfo struct {
-					ID   interface{} `json:"id"`
-					Name string      `json:"name"`
-				} `json:"albuminfo"`
-				SingerInfo []struct {
-					Name string `json:"name"`
-				} `json:"singerinfo"`
-				TransParam struct {
-					UnionCover     string `json:"union_cover"`
-					Ogg320Hash     string `json:"ogg_320_hash"`
-					Ogg128Hash     string `json:"ogg_128_hash"`
-					Ogg320FileSize int64  `json:"ogg_320_filesize"`
-					Ogg128FileSize int64  `json:"ogg_128_filesize"`
-				} `json:"trans_param"`
-			} `json:"info"`
+			Count any         `json:"count"`
+			Info  []cloudSong `json:"info"`
+			Songs []cloudSong `json:"songs"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
-		return nil, nil, fmt.Errorf("kugou cloudlist detail json error: %w", err)
+		return playlistPage{}, fmt.Errorf("kugou playlist response: %w", err)
 	}
 	if resp.Status != 1 || resp.ErrorCode != 0 || resp.Errcode != 0 {
-		return nil, nil, fmt.Errorf("kugou cloudlist detail api error: status=%d error_code=%d errcode=%d error=%s", resp.Status, resp.ErrorCode, resp.Errcode, resp.Error)
+		return playlistPage{}, fmt.Errorf("kugou playlist error: status=%d error_code=%d errcode=%d", resp.Status, resp.ErrorCode, resp.Errcode)
 	}
+	items := resp.Data.Info
+	if listID == "" {
+		items = resp.Data.Songs
+	}
+	return playlistPage{songs: cloudSongs(items, listID), raw: len(items), total: kugouIntFromValue(resp.Data.Count)}, nil
+}
 
-	playlist := &model.Playlist{
-		Source:     "kugou",
-		ID:         kugouCloudlistID(listID),
-		TrackCount: kugouIntFromValue(resp.Data.Count),
-	}
-	songs := make([]model.Song, 0, len(resp.Data.Info))
-	for _, item := range resp.Data.Info {
+func cloudSongs(items []cloudSong, listID string) []model.Song {
+	songs := make([]model.Song, 0, len(items))
+	for _, item := range items {
 		baseSize := item.Size
 		if baseSize == 0 {
 			baseSize = item.FileSize
@@ -163,6 +177,10 @@ func (k *Kugou) fetchCloudlistDetail(listID string) (*model.Playlist, []model.So
 		}
 
 		finalHash := firstNonEmpty(sqHash, hqHash, item.ResFileHash, item.TransParam.Ogg320Hash, item.Hash, fileHash, item.TransParam.Ogg128Hash)
+		if listID == "" && isValidHash(item.Hash) {
+			// Public lists use the shared track's hash as the stable ID.
+			finalHash = item.Hash
+		}
 		if !isValidHash(finalHash) {
 			continue
 		}
@@ -225,11 +243,13 @@ func (k *Kugou) fetchCloudlistDetail(listID string) (*model.Playlist, []model.So
 				"audio_id":       audioID,
 				"album_audio_id": albumAudioID,
 				"album_id":       albumID,
-				"cloud_listid":   listID,
 				"privilege":      strconv.Itoa(item.Privilege),
 			},
 		})
+		if listID != "" {
+			songs[len(songs)-1].Extra["cloud_listid"] = listID
+		}
 	}
-	playlist.TrackCount = len(songs)
-	return playlist, songs, nil
+
+	return songs
 }
