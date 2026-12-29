@@ -150,6 +150,7 @@ func (q *QQ) fetchAlbumDetail(id string) (*model.Playlist, []model.Song, error) 
 					TotalNum int `json:"totalNum"`
 					SongList []struct {
 						SongInfo struct {
+							qqReleaseFields
 							Mid      string `json:"mid"`
 							Name     string `json:"name"`
 							Interval int    `json:"interval"`
@@ -236,9 +237,10 @@ func (q *QQ) fetchAlbumDetail(id string) (*model.Playlist, []model.Song, error) 
 				Cover:    cover,
 				Link:     fmt.Sprintf("https://y.qq.com/n/ryqq/songDetail/%s", songInfo.Mid),
 				Extra: map[string]string{
-					"songmid":   songInfo.Mid,
-					"album_mid": songInfo.Album.Mid,
-					"album_id":  strconv.FormatInt(songInfo.Album.ID, 10),
+					"songmid":      songInfo.Mid,
+					"publish_time": songInfo.date(info.PublishDate),
+					"album_mid":    songInfo.Album.Mid,
+					"album_id":     strconv.FormatInt(songInfo.Album.ID, 10),
 				},
 			})
 		}
@@ -307,6 +309,7 @@ func (q *QQ) fetchPlaylistDetail(id string) (*model.Playlist, []model.Song, erro
 			Visitnum int    `json:"visitnum"`
 			Songnum  int    `json:"songnum"`
 			Songlist []struct {
+				qqReleaseFields
 				SongID    int64  `json:"songid"`
 				SongName  string `json:"songname"`
 				SongMID   string `json:"songmid"`
@@ -362,6 +365,7 @@ func (q *QQ) fetchPlaylistDetail(id string) (*model.Playlist, []model.Song, erro
 				Visitnum int    `json:"visitnum"`
 				Songnum  int    `json:"songnum"`
 				Songlist []struct {
+					qqReleaseFields
 					SongID    int64  `json:"songid"`
 					SongName  string `json:"songname"`
 					SongMID   string `json:"songmid"`
@@ -452,7 +456,10 @@ func (q *QQ) fetchPlaylistDetail(id string) (*model.Playlist, []model.Song, erro
 			Cover:    coverURL,
 			Link:     fmt.Sprintf("https://y.qq.com/n/ryqq/songDetail/%s", item.SongMID),
 			Extra: map[string]string{
-				"songmid": item.SongMID,
+				"songmid":      item.SongMID,
+				"publish_time": item.date(""),
+				"song_id":      strconv.FormatInt(item.SongID, 10),
+				"album_mid":    item.AlbumMID,
 			},
 		})
 	}
@@ -461,75 +468,16 @@ func (q *QQ) fetchPlaylistDetail(id string) (*model.Playlist, []model.Song, erro
 
 // fetchSongDetail 根据 songmid 加载歌曲元数据。
 func (q *QQ) fetchSongDetail(songMID string) (*model.Song, error) {
-	params := url.Values{}
-	params.Set("songmid", songMID)
-	params.Set("format", "json")
-
-	apiURL := "https://c.y.qq.com/v8/fcg-bin/fcg_play_single_song.fcg?" + params.Encode()
-	body, err := utils.Get(apiURL,
-		utils.WithHeader("User-Agent", UserAgent),
-		utils.WithHeader("Referer", SearchReferer),
-		utils.WithHeader("Cookie", q.cookie),
-		utils.WithRandomIPHeader(),
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	var resp struct {
-		Data []struct {
-			ID    int64  `json:"id"`
-			Name  string `json:"name"`
-			Mid   string `json:"mid"`
-			Album struct {
-				Name string `json:"name"`
-				Mid  string `json:"mid"`
-			} `json:"album"`
-			Singer []struct {
-				Name string `json:"name"`
-			} `json:"singer"`
-			Interval int `json:"interval"`
-		} `json:"data"`
-	}
-
-	if err := json.Unmarshal(body, &resp); err != nil {
-		return nil, fmt.Errorf("qq detail json parse error: %w", err)
-	}
-
-	if len(resp.Data) == 0 {
-		return nil, errors.New("song detail not found")
-	}
-
-	item := resp.Data[0]
-	var artistNames []string
-	for _, s := range item.Singer {
-		artistNames = append(artistNames, s.Name)
-	}
-
-	var coverURL string
-	if item.Album.Mid != "" {
-		coverURL = fmt.Sprintf("https://y.gtimg.cn/music/photo_new/T002R300x300M000%s.jpg", item.Album.Mid)
-	}
-
-	return &model.Song{
-		Source:   "qq",
-		ID:       item.Mid,
-		Name:     item.Name,
-		Artist:   strings.Join(artistNames, "、"),
-		Album:    item.Album.Name,
-		Duration: item.Interval,
-		Cover:    coverURL,
-		Link:     fmt.Sprintf("https://y.qq.com/n/ryqq/songDetail/%s", item.Mid),
-		Extra: map[string]string{
-			"songmid": item.Mid,
-			"song_id": strconv.FormatInt(item.ID, 10),
-		},
-	}, nil
+	return q.songDetail("songmid", songMID)
 }
 
 func (q *QQ) fetchSongDetailByID(songID string) (*model.Song, error) {
+	return q.songDetail("songid", songID)
+}
+
+func (q *QQ) songDetail(key, value string) (*model.Song, error) {
 	params := url.Values{}
-	params.Set("songid", songID)
+	params.Set(key, value)
 	params.Set("format", "json")
 
 	apiURL := "https://c.y.qq.com/v8/fcg-bin/fcg_play_single_song.fcg?" + params.Encode()
@@ -545,12 +493,14 @@ func (q *QQ) fetchSongDetailByID(songID string) (*model.Song, error) {
 
 	var resp struct {
 		Data []struct {
+			qqReleaseFields
 			ID    int64  `json:"id"`
 			Name  string `json:"name"`
 			Mid   string `json:"mid"`
 			Album struct {
-				Name string `json:"name"`
-				Mid  string `json:"mid"`
+				TimePublic string `json:"time_public"`
+				Name       string `json:"name"`
+				Mid        string `json:"mid"`
 			} `json:"album"`
 			Singer []struct {
 				Name string `json:"name"`
@@ -558,9 +508,11 @@ func (q *QQ) fetchSongDetailByID(songID string) (*model.Song, error) {
 			Interval int `json:"interval"`
 		} `json:"data"`
 	}
+
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return nil, fmt.Errorf("qq detail json parse error: %w", err)
 	}
+
 	if len(resp.Data) == 0 {
 		return nil, errors.New("song detail not found")
 	}
@@ -570,6 +522,7 @@ func (q *QQ) fetchSongDetailByID(songID string) (*model.Song, error) {
 	for _, s := range item.Singer {
 		artistNames = append(artistNames, s.Name)
 	}
+
 	var coverURL string
 	if item.Album.Mid != "" {
 		coverURL = fmt.Sprintf("https://y.gtimg.cn/music/photo_new/T002R300x300M000%s.jpg", item.Album.Mid)
@@ -581,12 +534,15 @@ func (q *QQ) fetchSongDetailByID(songID string) (*model.Song, error) {
 		Name:     item.Name,
 		Artist:   strings.Join(artistNames, "、"),
 		Album:    item.Album.Name,
+		AlbumID:  item.Album.Mid,
 		Duration: item.Interval,
 		Cover:    coverURL,
 		Link:     fmt.Sprintf("https://y.qq.com/n/ryqq/songDetail/%s", item.Mid),
 		Extra: map[string]string{
-			"songmid": item.Mid,
-			"song_id": strconv.FormatInt(item.ID, 10),
+			"songmid":      item.Mid,
+			"publish_time": item.date(item.Album.TimePublic),
+			"album_mid":    item.Album.Mid,
+			"song_id":      strconv.FormatInt(item.ID, 10),
 		},
 	}, nil
 }

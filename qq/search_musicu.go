@@ -46,6 +46,7 @@ func qqSearchSign(body []byte) string {
 }
 
 type qqMusicuSearchSong struct {
+	qqReleaseFields
 	ID       int64  `json:"id"`
 	MID      string `json:"mid"`
 	Name     string `json:"name"`
@@ -55,9 +56,10 @@ type qqMusicuSearchSong struct {
 		Name string `json:"name"`
 	} `json:"singer"`
 	Album struct {
-		ID   int64  `json:"id"`
-		MID  string `json:"mid"`
-		Name string `json:"name"`
+		ID         int64  `json:"id"`
+		MID        string `json:"mid"`
+		Name       string `json:"name"`
+		TimePublic string `json:"time_public"`
 	} `json:"album"`
 	File struct {
 		Size128MP3 int64 `json:"size_128mp3"`
@@ -266,6 +268,9 @@ func parseQQMusicuSongs(data json.RawMessage, isVip bool) ([]model.Song, error) 
 		extra := map[string]string{
 			"songmid": mid,
 			"song_id": strconv.FormatInt(item.ID, 10),
+		}
+		if date := item.date(item.Album.TimePublic); date != "" {
+			extra["publish_time"] = date
 		}
 		if albumMID != "" {
 			extra["album_mid"] = albumMID

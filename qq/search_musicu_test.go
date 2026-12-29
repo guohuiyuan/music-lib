@@ -100,6 +100,7 @@ func TestParseQQMusicuSongs(t *testing.T) {
 				"list": [
 					{
 						"id": 7247793,
+						"time_public": "1992-02-14",
 						"mid": "000F727c1pqR7Q",
 						"name": "雨中的恋人们",
 						"title": "雨中的恋人们",
@@ -140,6 +141,9 @@ func TestParseQQMusicuSongs(t *testing.T) {
 		t.Fatalf("VIP songs count = %d, want 2", len(allSongs))
 	}
 	song := allSongs[0]
+	if song.Extra["publish_time"] != "1992-02-14" {
+		t.Fatalf("missing release date: %v", song.Extra)
+	}
 	if song.Name != "雨中的恋人们" || song.Artist != "黄凯芹" || song.Album != "Stay With Me" {
 		t.Fatalf("unexpected song metadata: %+v", song)
 	}

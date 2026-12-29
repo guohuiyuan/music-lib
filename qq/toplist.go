@@ -270,10 +270,11 @@ func parseTopListSongs(body []byte, topListID string, begin int) ([]model.Song, 
 		SongList []struct {
 			CurCount string `json:"cur_count"`
 			Data     struct {
-				SongID      int64  `json:"songid"`
-				SongMID     string `json:"songmid"`
-				SongName    string `json:"songname"`
-				AlbumName   string `json:"albumname"`
+				SongID    int64  `json:"songid"`
+				SongMID   string `json:"songmid"`
+				SongName  string `json:"songname"`
+				AlbumName string `json:"albumname"`
+				qqReleaseFields
 				AlbumMID    string `json:"albummid"`
 				Interval    int    `json:"interval"`
 				Size128     int64  `json:"size128"`
@@ -353,6 +354,9 @@ func parseTopListSongs(body []byte, topListID string, begin int) ([]model.Song, 
 				"song_id":   strconv.FormatInt(info.SongID, 10),
 				"album_mid": info.AlbumMID,
 			},
+		}
+		if date := info.date(""); date != "" {
+			song.Extra["publish_time"] = date
 		}
 		if info.StrMediaMid != "" {
 			song.Extra["media_mid"] = info.StrMediaMid

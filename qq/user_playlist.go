@@ -297,6 +297,7 @@ func (q *QQ) fetchProfileOrderSongs(uin string, page, limit int) (int, []model.S
 			TotalSong int `json:"totalsong"`
 			SongList  []struct {
 				Data struct {
+					qqReleaseFields
 					SongID    int64  `json:"songid"`
 					SongName  string `json:"songname"`
 					SongMid   string `json:"songmid"`
@@ -323,6 +324,9 @@ func (q *QQ) fetchProfileOrderSongs(uin string, page, limit int) (int, []model.S
 	songs := make([]model.Song, 0, len(resp.Data.SongList))
 	for _, item := range resp.Data.SongList {
 		song := qqProfileSongToModel(item.Data.SongID, item.Data.SongName, item.Data.SongMid, item.Data.AlbumName, item.Data.AlbumMid, item.Data.Interval, item.Data.Size128, item.Data.Size320, item.Data.SizeFlac, item.Data.Singer)
+		if date := item.Data.date(""); date != "" {
+			song.Extra["publish_time"] = date
+		}
 		if song.ID != "" && song.Name != "" {
 			songs = append(songs, song)
 		}
@@ -469,6 +473,7 @@ func qqProfileSongToModel(songID int64, name, songMID, albumName, albumMID strin
 }
 
 func qqProfileDirSongToModel(item map[string]interface{}) model.Song {
+	date := qqReleaseFields{TimePublic: qqMapString(item, "time_public"), PubTime: item["pubtime"]}.date("")
 	songType := qqMapInt(item, "type")
 	if data := qqMapString(item, "data"); data != "" && songType%10 >= 2 && songType%10 <= 4 {
 		parts := strings.Split(data, "|")
@@ -515,7 +520,8 @@ func qqProfileDirSongToModel(item map[string]interface{}) model.Song {
 			Cover:    coverURL,
 			Link:     fmt.Sprintf("https://y.qq.com/n/ryqq/songDetail/%s", songMID),
 			Extra: map[string]string{
-				"songmid": songMID,
+				"songmid":      songMID,
+				"publish_time": date,
 			},
 		}
 	}
@@ -537,7 +543,8 @@ func qqProfileDirSongToModel(item map[string]interface{}) model.Song {
 		Cover:    coverURL,
 		Link:     fmt.Sprintf("https://y.qq.com/n/ryqq/songDetail/%s", songMID),
 		Extra: map[string]string{
-			"songmid": songMID,
+			"songmid":      songMID,
+			"publish_time": date,
 		},
 	}
 }
