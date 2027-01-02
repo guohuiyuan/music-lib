@@ -43,18 +43,24 @@ func (k *Kuwo) Search(keyword string) ([]model.Song, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseKuwoSearchSongs(body)
+}
 
+func parseKuwoSearchSongs(body []byte) ([]model.Song, error) {
 	var resp struct {
 		AbsList []struct {
-			MusicRID  string `json:"MUSICRID"`
-			SongName  string `json:"SONGNAME"`
-			Artist    string `json:"ARTIST"`
-			Album     string `json:"ALBUM"`
-			Duration  string `json:"DURATION"`
-			HtsMVPic  string `json:"hts_MVPIC"`
-			MInfo     string `json:"MINFO"`
-			PayInfo   string `json:"PAY"`
-			BitSwitch int    `json:"bitSwitch"`
+			MusicRID        string `json:"MUSICRID"`
+			SongName        string `json:"SONGNAME"`
+			Artist          string `json:"ARTIST"`
+			Album           string `json:"ALBUM"`
+			Duration        string `json:"DURATION"`
+			MInfo           string `json:"MINFO"`
+			PayInfo         string `json:"PAY"`
+			BitSwitch       int    `json:"bitSwitch"`
+			WebAlbumPic     string `json:"web_albumpic_short"`
+			WebAlbumPicFull string `json:"web_albumpic"`
+			Pic120          string `json:"pic120"`
+			AlbumPic        string `json:"albumpic"`
 		} `json:"abslist"`
 	}
 
@@ -72,6 +78,12 @@ func (k *Kuwo) Search(keyword string) ([]model.Song, error) {
 		duration, _ := strconv.Atoi(item.Duration)
 		size := parseSizeFromMInfo(item.MInfo)
 		bitrate := parseBitrateFromMInfo(item.MInfo)
+		cover := normalizeKuwoImageURL(firstNonEmpty(
+			item.WebAlbumPic,
+			item.WebAlbumPicFull,
+			item.Pic120,
+			item.AlbumPic,
+		))
 
 		songs = append(songs, model.Song{
 			Source:   "kuwo",
@@ -82,7 +94,7 @@ func (k *Kuwo) Search(keyword string) ([]model.Song, error) {
 			Duration: duration,
 			Size:     size,
 			Bitrate:  bitrate,
-			Cover:    item.HtsMVPic,
+			Cover:    cover,
 			Link:     fmt.Sprintf("http://www.kuwo.cn/play_detail/%s", cleanID),
 			Extra: map[string]string{
 				"rid": cleanID,
